@@ -147,6 +147,7 @@ window.LedgersEngine = {
                             <p id="ledger-detail-status" class="text-muted" style="font-size: 13px; font-weight: bold; margin: 0;"></p>
                         </div>
                         <div style="display: flex; gap: 12px; align-items: center;">
+                            <button id="ledger-delete-btn" class="secondary-btn" type="button" style="color: var(--accent-red);" onclick="window.LedgersEngine.deleteLedger()">Delete</button>
                             <button id="ledger-share-btn" class="icon-btn" onclick="window.LedgersEngine.openShareModal()" title="Share Ledger" style="color: var(--text);">
                                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path><polyline points="16 6 12 2 8 6"></polyline><line x1="12" y1="2" x2="12" y2="15"></line></svg>
                             </button>
@@ -318,7 +319,8 @@ window.LedgersEngine = {
             const sym = acc.currency ? window.getCurrencySymbol(acc.currency) : window.getCurrencySymbol(window.userSettings?.currency || '₱');
             const isOwed = acc.balance > 0;
             const isClear = acc.balance === 0;
-            const statusText = isClear ? 'Settled' : (isOwed ? 'Owes you' : 'You owe');
+            const hasHistory = window.appData.some(t => t.account_id === acc.id || t.to_account_id === acc.id);
+            const statusText = isClear ? (hasHistory ? 'Settled' : 'No activity yet') : (isOwed ? 'Owes you' : 'You owe');
 
             let iconHtml = `<span style="font-weight:bold;">${(acc.name || '?').charAt(0).toUpperCase()}</span>`;
             if (acc.icon_type === 'image') iconHtml = `<img src="${acc.icon_value}" style="width:100%; height:100%; border-radius:50%; object-fit:contain; background: white; padding: 4px;">`;
@@ -383,6 +385,7 @@ window.LedgersEngine = {
 
         const accData = {
             id: window.generateUUID(),
+            user_id: window.currentUser.id,
             name: name,
             type: 'ledger',
             balance: 0,
@@ -412,6 +415,7 @@ window.LedgersEngine = {
         
         document.getElementById('ledger-actions-grid').style.display = window.LedgersEngine.isReadOnly ? 'none' : 'grid';
         document.getElementById('ledger-share-btn').style.display = window.LedgersEngine.isReadOnly ? 'none' : 'block';
+        document.getElementById('ledger-delete-btn').style.display = window.LedgersEngine.isReadOnly ? 'none' : 'block';
 
         const receiptOverlay = document.getElementById('receipt-overlay');
         if (receiptOverlay) receiptOverlay.style.zIndex = '10005';
@@ -454,6 +458,7 @@ window.LedgersEngine = {
             (t.type === 'TRANSFER' && (t.account_id === id || t.to_account_id === id))
         ).sort((a,b) => new Date(b.timestamp) - new Date(a.timestamp));
 
+        if (isClear && txs.length === 0) statusEl.innerText = 'No activity yet';
         const list = document.getElementById('ledger-history-list');
         if (txs.length === 0) {
             list.innerHTML = '<li class="text-muted" style="text-align: center; padding: 20px;">No history recorded yet.</li>';
@@ -493,6 +498,58 @@ window.LedgersEngine = {
         }
 
         document.getElementById('ledger-details-overlay').classList.add('active');
+    },
+
+    deleteLedger: async () => {
+        const id = window.LedgersEngine.activeLedgerId;
+        const ledger = window.accountsData.find(a => a.id === id && a.type === 'ledger');
+        if (!ledger || window.LedgersEngine.isReadOnly || ledger.user_id !== window.currentUser?.id) return;
+
+        const transactions = [];
+        try {
+            for (let offset = 0; ; offset += 1000) {
+                const { data, error } = await window.supabase.from('transactions').select('*')
+                    .eq('user_id', window.currentUser.id)
+                    .or(`account_id.eq.${id},to_account_id.eq.${id}`)
+                    .order('id').range(offset, offset + 999);
+                if (error) throw error;
+                transactions.push(...(data || []));
+                if (!data || data.length < 1000) break;
+            }
+            const warning = transactions.length
+                ? ` This will also delete ${transactions.length} logged item(s) or payment(s) and reverse their effects on linked accounts.`
+                : '';
+            if (!confirm(`Delete ledger "${ledger.name}"?${warning} This cannot be undone.`)) return;
+
+            if (transactions.length) {
+                const { error } = await window.supabase.from('transactions').delete()
+                    .eq('user_id', window.currentUser.id)
+                    .or(`account_id.eq.${id},to_account_id.eq.${id}`);
+                if (error) throw error;
+                for (const tx of transactions) {
+                    const from = window.accountsData.find(a => a.id === tx.account_id && a.id !== id);
+                    const to = window.accountsData.find(a => a.id === tx.to_account_id && a.id !== id);
+                    const amount = Number(tx.amount) || 0;
+                    if (tx.type === 'LEDGER_ITEM') {
+                        if (to) to.balance += amount;
+                    } else if (tx.type === 'TRANSFER') {
+                        if (from) from.balance += amount;
+                        if (to) to.balance -= amount;
+                    }
+                }
+            }
+            window.accountsData = window.accountsData.filter(a => a.id !== id);
+            await window.saveAccountsToCloud();
+            await window.loadCloudData();
+            document.getElementById('ledger-details-overlay').classList.remove('active');
+            window.LedgersEngine.activeLedgerId = null;
+            window.LedgersEngine.renderList();
+            window.bootUI();
+            window.showToast?.('Ledger deleted');
+        } catch (error) {
+            console.error('Error deleting ledger:', error);
+            window.showToast ? window.showToast('Could not finish deleting the ledger. Reload to check its current state.', true) : alert('Could not finish deleting the ledger. Reload to check its current state.');
+        }
     },
 
     // --- SHARE SYSTEM LOGIC ---

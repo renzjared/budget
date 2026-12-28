@@ -884,7 +884,6 @@ window.createBulkEntryUI = (config) => {
             input.id = `${config.idPrefix}-${field.key}-${rowCounter}`;
             cell.appendChild(input);
             row.appendChild(cell);
-            if (field.suggestion) window.setupAutocomplete(input.id, field.suggestion);
         });
         const removeCell = document.createElement('td');
         removeCell.style.cssText = 'padding:6px 4px; vertical-align:top;';
@@ -898,7 +897,28 @@ window.createBulkEntryUI = (config) => {
         removeCell.appendChild(removeButton);
         row.appendChild(removeCell);
         rows.appendChild(row);
+        config.fields.filter(field => field.suggestion).forEach(field => {
+            window.setupAutocomplete(`${config.idPrefix}-${field.key}-${rowCounter}`, field.suggestion);
+        });
+        return row;
     };
+    rows.addEventListener('keydown', event => {
+        if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+        const field = event.target.closest('[data-bulk-column]');
+        if (!field || !rows.contains(field)) return;
+        const fields = Array.from(rows.querySelectorAll('[data-bulk-column]'))
+            .filter(element => !element.disabled && element.getClientRects().length);
+        const index = fields.indexOf(field);
+        if (index < 0) return;
+        const next = fields[index + (event.shiftKey ? -1 : 1)];
+        if (next) {
+            event.preventDefault();
+            next.focus();
+        } else if (!event.shiftKey) {
+            event.preventDefault();
+            panel.querySelector('[data-bulk-add]').focus();
+        }
+    });
     const refreshCategories = () => {
         panel.querySelectorAll('select[data-category-source]').forEach(select => {
             const source = document.getElementById(select.dataset.categorySource);
@@ -967,7 +987,9 @@ window.createBulkEntryUI = (config) => {
         });
         if (active) refreshCategories();
     };
-    panel.querySelector('[data-bulk-add]').addEventListener('click', addRow);
+    panel.querySelector('[data-bulk-add]').addEventListener('click', () => {
+        addRow().querySelector('[data-bulk-column]')?.focus();
+    });
     panel.querySelector('[data-bulk-save]').addEventListener('click', () => config.onSave(rows));
     addRow();
     addRow();
@@ -1233,6 +1255,10 @@ window.applyCustomSelectUI = (selectEl, sortedAccounts) => {
 
     const box = document.createElement('div');
     box.className = 'form-input custom-select-box';
+    box.tabIndex = 0;
+    box.setAttribute('role', 'button');
+    box.setAttribute('aria-label', 'Select account');
+    box.setAttribute('aria-expanded', 'false');
     box.style.display = 'flex';
     box.style.justifyContent = 'space-between';
     box.style.alignItems = 'center';
@@ -1297,6 +1323,15 @@ window.applyCustomSelectUI = (selectEl, sortedAccounts) => {
         
         const noneOpt = document.createElement('div');
         noneOpt.className = 'custom-opt-none';
+        noneOpt.tabIndex = 0;
+        noneOpt.setAttribute('role', 'button');
+        noneOpt.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                noneOpt.click();
+                box.focus();
+            }
+        });
         noneOpt.innerHTML = `<span style="color: var(--text-secondary)">-- None --</span>`;
         noneOpt.style.cssText = 'padding: 12px 16px; cursor: pointer; border-bottom: 1px solid var(--border);';
         noneOpt.onclick = () => {
@@ -1310,6 +1345,15 @@ window.applyCustomSelectUI = (selectEl, sortedAccounts) => {
             const sym = acc.currency ? window.getCurrencySymbol(acc.currency) : window.getCurrencySymbol(window.userSettings?.currency || '₱');
             const opt = document.createElement('div');
             opt.className = 'custom-opt-item';
+            opt.tabIndex = 0;
+            opt.setAttribute('role', 'button');
+            opt.addEventListener('keydown', event => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    opt.click();
+                    box.focus();
+                }
+            });
             opt.setAttribute('data-name', acc.name.toLowerCase()); // For search filtering
             opt.style.cssText = 'display: flex; justify-content: space-between; padding: 12px 16px; cursor: pointer; border-bottom: 1px solid var(--border); transition: background 0.2s;';
             opt.onmouseover = () => opt.style.background = 'var(--surface-hover, rgba(0,0,0,0.05))';
@@ -1358,9 +1402,26 @@ window.applyCustomSelectUI = (selectEl, sortedAccounts) => {
             searchInput.dispatchEvent(new Event('input')); 
             
             // Auto-focus the search bar so the user can immediately type
-            setTimeout(() => searchInput.focus(), 50); 
+            searchInput.focus();
         }
     };
+    box.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            box.click();
+        }
+    });
+    wrapper.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && dropdown.style.display === 'flex') {
+            event.preventDefault();
+            event.stopPropagation();
+            dropdown.style.display = 'none';
+            box.focus();
+        }
+    });
+    wrapper.addEventListener('focusout', event => {
+        if (!wrapper.contains(event.relatedTarget)) dropdown.style.display = 'none';
+    });
 
     selectEl.addEventListener('change', updateBox);
     

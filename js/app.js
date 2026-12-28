@@ -680,60 +680,90 @@ window.setupAutocomplete = (inputId, fieldType) => {
             : `${rect.bottom + 4}px`;
     };
     dropdown._positionAutocomplete = positionDropdown;
+    let highlightedIndex = -1;
+    input.addEventListener('keydown', event => {
+        if (dropdown.style.display !== 'block') return;
+        const items = Array.from(dropdown.querySelectorAll('.autocomplete-item'));
+        if (event.key === 'Escape') {
+            dropdown.style.display = 'none';
+            event.preventDefault();
+            event.stopPropagation();
+        } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && items.length) {
+            event.preventDefault();
+            highlightedIndex = highlightedIndex < 0
+                ? (event.key === 'ArrowDown' ? 0 : items.length - 1)
+                : (highlightedIndex + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+            items.forEach((item, index) => item.style.backgroundColor = index === highlightedIndex ? 'var(--surface-hover)' : '');
+            items[highlightedIndex].scrollIntoView({ block: 'nearest' });
+        } else if (event.key === 'Enter' && highlightedIndex >= 0 && items[highlightedIndex]) {
+            event.preventDefault();
+            items[highlightedIndex].click();
+        } else if (event.key === 'Tab') {
+            dropdown.style.display = 'none';
+        }
+    });
+    input.addEventListener('blur', () => { dropdown.style.display = 'none'; });
 
     input.addEventListener('input', (e) => {
         const val = e.target.value.toLowerCase().trim();
         dropdown.innerHTML = '';
+        highlightedIndex = -1;
         
         if (!val) {
             dropdown.style.display = 'none';
             return;
         }
 
-        const recentTxs = (window.appData || []).slice(0, 200);
+        const recentTxs = [...(window.appData || [])]
+            .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+            .slice(0, 1000);
+        const isLedgerDescription = inputId === 'ledger-item-name' || !!input.closest('#ledger-item-bulk-panel');
         
         const uniqueValues = new Set();
         const txMap = new Map();
         
         recentTxs.forEach(tx => {
-            const text = typeof tx[fieldType] === 'string' ? tx[fieldType] : '';
-            if (text && text.toLowerCase().includes(val)) {
-                if (!uniqueValues.has(text)) {
-                    uniqueValues.add(text);
-                    txMap.set(text, tx); 
+            const candidates = isLedgerDescription && fieldType === 'name'
+                ? [tx.name, tx.merchant]
+                : [tx[fieldType]];
+            candidates.forEach(value => {
+                const text = typeof value === 'string' ? value.trim() : '';
+                const key = text.toLowerCase();
+                if (text && key.includes(val) && !uniqueValues.has(key)) {
+                    uniqueValues.add(key);
+                    txMap.set(key, { text, tx });
                 }
-            }
+            });
         });
 
-        const suggestions = Array.from(uniqueValues).slice(0, 5);
+        const suggestions = Array.from(txMap.values()).slice(0, 5);
 
         if (suggestions.length > 0) {
-            suggestions.forEach(suggestion => {
+            suggestions.forEach(({ text: suggestion, tx: recentTx }) => {
                 const div = document.createElement('div');
                 div.className = 'autocomplete-item';
+                div.addEventListener('mousedown', event => event.preventDefault());
                 
-                const escapeHTML = (text) => text.replace(/[&<>"']/g, char => ({
-                    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-                })[char]);
-                const escapedSuggestion = escapeHTML(suggestion);
-                const escapedQuery = val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                const regex = new RegExp(`(${escapedQuery})`, "gi");
-                div.innerHTML = escapedSuggestion.replace(regex, "<strong style='color: var(--primary)'>$1</strong>");
+                const match = suggestion.toLowerCase().indexOf(val);
+                div.append(document.createTextNode(suggestion.slice(0, match)));
+                const highlight = document.createElement('strong');
+                highlight.style.color = 'var(--primary)';
+                highlight.textContent = suggestion.slice(match, match + val.length);
+                div.append(highlight, document.createTextNode(suggestion.slice(match + val.length)));
                 
                 div.addEventListener('click', () => {
                     input.value = suggestion;
                     dropdown.style.display = 'none';
                     
                     if (fieldType === 'name') {
-                        const recentTx = txMap.get(suggestion);
                         if (recentTx) {
                             const row = input.closest('[data-bulk-row]');
                             const getRowField = (column) => row?.querySelector(`[data-bulk-column="${column}"]`);
                             const prefix = inputId.replace(/-name(?:-\d+)?$/, '');
-                            const amtInput = getRowField('amount') || document.getElementById(`${prefix}-amount`);
-                            const catInput = getRowField('category') || document.getElementById(`${prefix}-category`);
-                            const merInput = getRowField('merchant') || document.getElementById(`${prefix}-merchant`);
-                            const notesInput = getRowField('notes') || document.getElementById(`${prefix}-notes`);
+                            const amtInput = row ? getRowField('amount') : document.getElementById(`${prefix}-amount`);
+                            const catInput = row ? getRowField('category') : document.getElementById(`${prefix}-category`);
+                            const merInput = row ? getRowField('merchant') : document.getElementById(`${prefix}-merchant`);
+                            const notesInput = row ? getRowField('notes') : document.getElementById(`${prefix}-notes`);
                             const overlay = input.closest('.modal-overlay');
                             const bulkConfig = row && Object.values(window.bulkEntryConfigurations || {})
                                 .find(config => config.overlayId === overlay?.id);
@@ -771,8 +801,8 @@ window.setupAutocomplete = (inputId, fieldType) => {
                                 merInput.value = recentTx.merchant;
                             }
                             if (notesInput) {
-                                notesInput.value = inputId === 'ledger-item-name' || input.closest('#ledger-item-bulk-panel')
-                                    ? (recentTx.merchant || '')
+                                notesInput.value = isLedgerDescription
+                                    ? (recentTx.notes || recentTx.merchant || '')
                                     : (recentTx.notes || '');
                             }
                             if (accInput && recentTx.account_id) {
@@ -4238,6 +4268,7 @@ window.saveBulkTransactions = async (type, rows, settings) => {
             transaction.account_id = accountId;
             transaction.trip_id = tripId;
         } else if (type === 'INCOMING') {
+            transaction.merchant = entry.merchant;
             transaction.account_id = accountId;
             transaction.trip_id = tripId;
         } else {
@@ -4367,6 +4398,7 @@ window.bulkEntryConfigurations = {
             { key: 'name', label: 'Description', suggestion: 'name' },
             { key: 'amount', label: 'Amount', type: 'amount' },
             { key: 'category', label: 'Category', type: 'category', sourceId: 'inc-category' },
+            { key: 'merchant', label: 'Merchant', suggestion: 'merchant' },
             { key: 'notes', label: 'Notes', suggestion: 'notes' }
         ],
         categoryRefreshIds: ['inc-is-trip', 'inc-trip-id'],
